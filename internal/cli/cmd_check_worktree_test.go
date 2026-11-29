@@ -6,6 +6,8 @@ import (
 	"loto/internal/identity"
 )
 
+const reasonNoWitness = "no-witness" // a liveness reason the tests stage
+
 func identityCanon(p string) string { return p } // test paths are already canonical
 
 // TestDecideWorktreePresence pins the per-session rule decideWorktreePresence
@@ -30,8 +32,8 @@ func TestDecideWorktreePresence(t *testing.T) {
 		{
 			name:   "unknown loto liveness anywhere in the repo is unknown",
 			target: wb,
-			loto:   []lotoSession{{Rec: rec("s1", main, 0), Liveness: identity.SessionUnknown, Reason: "no-witness"}},
-			want:   []presenceVerdict{{Session: "s1", State: presenceUnknown, Source: presenceSourceLoto, At: main, Reason: "no-witness"}},
+			loto:   []lotoSession{{Rec: rec("s1", main, 0), Liveness: identity.SessionUnknown, Reason: reasonNoWitness}},
+			want:   []presenceVerdict{{Session: "s1", State: presenceUnknown, Source: presenceSourceLoto, At: main, Reason: reasonNoWitness}},
 		},
 		{
 			name:   "unknown loto liveness in another repo is not this repo's business",
@@ -83,6 +85,22 @@ func TestDecideWorktreePresence(t *testing.T) {
 			want:   []presenceVerdict{{Session: "s2", PID: 7, State: presenceUnknown, Source: presenceSourceClaude, At: main, Reason: reasonNoLotoRecord}},
 		},
 		{
+			name:   "an unplaced Claude session in another linked worktree is placed there",
+			target: wb,
+			cc:     []claudeSession{{Rec: identity.ClaudeSession{PID: 9, SessionID: "c1", CWD: wa + "/sub"}, Liveness: identity.SessionLive}},
+		},
+		{
+			name:   "an unplaced Claude session in the main checkout may be anywhere",
+			target: wa,
+			cc:     []claudeSession{{Rec: identity.ClaudeSession{PID: 9, SessionID: "c1", CWD: main}, Liveness: identity.SessionLive}},
+			want:   []presenceVerdict{{Session: "c1", PID: 9, State: presenceUnknown, Source: presenceSourceClaude, At: main, Reason: reasonNoLotoRecord}},
+		},
+		{
+			name:   "unknown loto liveness in another linked worktree is placed there",
+			target: wb,
+			loto:   []lotoSession{{Rec: identity.SessionRecord{SessionID: "s1", Repo: wa, Checkout: wa}, Liveness: identity.SessionUnknown, Reason: reasonNoWitness}},
+		},
+		{
 			name:   "a dead Claude session is nothing",
 			target: main,
 			cc:     []claudeSession{{Rec: identity.ClaudeSession{PID: 9, SessionID: "c1", CWD: main}, Liveness: identity.SessionDead}},
@@ -90,7 +108,7 @@ func TestDecideWorktreePresence(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := decideWorktreePresence(presenceScope{Target: tc.target, Trees: trees, Fold: tc.fold}, tc.loto, tc.cc, identityCanon)
+			got := decideWorktreePresence(presenceScope{Target: tc.target, Trees: trees, Main: main, Fold: tc.fold}, tc.loto, tc.cc, identityCanon)
 			if len(got) != len(tc.want) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
