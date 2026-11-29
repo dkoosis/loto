@@ -60,6 +60,9 @@ type presenceVerdict struct {
 type presenceScope struct {
 	Target string
 	Trees  []string // every checkout of the target's repo
+	// Main is the repo's main checkout, "" when it is bare or unlisted. A
+	// session placed there may have entered any linked worktree.
+	Main string
 	// Fold compares case-insensitively. On APFS a session record and a
 	// caller can spell one directory two ways (~/Projects vs ~/projects),
 	// and EvalSymlinks keeps whichever spelling it was handed: compared
@@ -85,14 +88,26 @@ func (sc presenceScope) atOrInside(p, root string) bool {
 
 func (sc presenceScope) inTarget(p string) bool { return sc.atOrInside(p, sc.Target) }
 
-// inRepo reports whether p sits at or inside any checkout of the repo.
-func (sc presenceScope) inRepo(p string) bool {
+// mayBeInTarget reports whether a session loto cannot fully place, last seen
+// at p, may be working in the target. A session inside another linked
+// worktree is placed there (loto-m9j5): one builder in worktree A must not
+// make all 47 other worktrees unknown. A session in the main checkout, or in
+// a checkout that contains the target, may have entered any worktree, so it
+// stays unknown. With no main checkout known, anywhere in the repo counts.
+func (sc presenceScope) mayBeInTarget(p string) bool {
+	home := ""
 	for _, t := range sc.Trees {
-		if sc.atOrInside(p, t) {
-			return true
+		if sc.atOrInside(p, t) && len(t) > len(home) {
+			home = t
 		}
 	}
-	return false
+	switch {
+	case home == "":
+		return false
+	case sc.Main == "":
+		return true
+	}
+	return sc.norm(home) == sc.norm(sc.Main) || sc.atOrInside(sc.Target, home)
 }
 
 // decideWorktreePresence judges every session other than the caller against
@@ -105,13 +120,16 @@ func (sc presenceScope) inRepo(p string) bool {
 //	dead                                         → nothing
 //	live, a recorded checkout at/inside target   → occupied
 //	live loto record whose Claude cwd is in target → occupied (the Claude record counts too)
-//	loto liveness unknown, checkout in this repo → unknown
-//	live Claude session, no live loto record, cwd in this repo → unknown
+//	loto liveness unknown, checkout may be in target → unknown
+//	live Claude session, no live loto record, cwd may be in target → unknown
+//
+// "May be in target" is mayBeInTarget: the main checkout, or a checkout that
+// contains the target. A session in another linked worktree is placed there.
 //
 // ‡ Absence of a loto record is never "free". A live Claude Code session loto
-// cannot place — whoami never ran, or its record will not verdict — is a
-// session that may be sitting in any checkout of its repo, so the answer for
-// that repo is unknown and the caller keeps the tree (loto-nwoz).
+// cannot place — whoami never ran, or its record will not verdict — started
+// in the main checkout may be sitting in any checkout of its repo, so the
+// answer is unknown and the caller keeps the tree (loto-nwoz).
 func decideWorktreePresence(sc presenceScope, lotoRecs []lotoSession, ccRecs []claudeSession, canon func(string) string) []presenceVerdict {
 	set := presenceSet{}
 	placedSID := map[string]bool{}
@@ -156,7 +174,7 @@ func judgeLotoSession(s *lotoSession, sc presenceScope, canon func(string) strin
 		}
 	case identity.SessionUnknown:
 		for _, p := range recordPaths(&s.Rec, canon) {
-			if sc.inRepo(p) {
+			if sc.mayBeInTarget(p) {
 				v.State, v.At, v.Reason = presenceUnknown, p, s.Reason
 				return v, true
 			}
@@ -181,7 +199,7 @@ func judgeClaudeSession(s *claudeSession, sc presenceScope, placed bool, canon f
 	switch {
 	case sc.inTarget(v.At):
 		v.State = presenceOccupied
-	case !placed && sc.inRepo(v.At):
+	case !placed && sc.mayBeInTarget(v.At):
 		v.State, v.Reason = presenceUnknown, reasonNoLotoRecord
 	default:
 		return v, false
@@ -268,7 +286,7 @@ func runCheckWorktree(ctx context.Context, path string, stdout, stderr io.Writer
 		fmt.Fprintf(stderr, "✗ resolve %s: %v\n", path, err)
 		return 3
 	}
-	trees, err := repoTrees(ctx, target)
+	trees, main, err := repoTrees(ctx, target)
 	if err != nil {
 		// No listing means the repo's checkouts are unknown, and a session
 		// loto cannot place could be in any of them.
@@ -282,7 +300,7 @@ func runCheckWorktree(ctx context.Context, path string, stdout, stderr io.Writer
 		fmt.Fprintf(stderr, "✗ read Claude Code sessions: %v\n", err)
 		return 3
 	}
-	sc := presenceScope{Target: target, Trees: trees, Fold: caseInsensitiveFS(target)}
+	sc := presenceScope{Target: target, Trees: trees, Main: main, Fold: caseInsensitiveFS(target)}
 	verdicts := decideWorktreePresence(sc, lotoRecs, ccRecs, canonPath)
 
 	rows := make([]render.PresenceRow, len(verdicts))
@@ -304,19 +322,26 @@ func runCheckWorktree(ctx context.Context, path string, stdout, stderr io.Writer
 	return 0
 }
 
-// repoTrees is every checkout of the repo dir belongs to, in canonical form.
-func repoTrees(ctx context.Context, dir string) ([]string, error) {
+// repoTrees is every checkout of the repo dir belongs to, in canonical form,
+// and its main checkout: git lists the main worktree first, and a bare main
+// leaves main "".
+func repoTrees(ctx context.Context, dir string) (trees []string, main string, err error) {
 	recs, err := gitWorktrees(ctx, dir)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	trees := make([]string, 0, len(recs))
+	trees = make([]string, 0, len(recs))
 	for i := range recs {
-		if !recs[i].Bare {
-			trees = append(trees, canonPath(recs[i].Path))
+		if recs[i].Bare {
+			continue
 		}
+		c := canonPath(recs[i].Path)
+		if i == 0 {
+			main = c
+		}
+		trees = append(trees, c)
 	}
-	return trees, nil
+	return trees, main, nil
 }
 
 // otherSessions reads every loto and Claude Code session record on this host

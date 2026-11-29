@@ -81,6 +81,15 @@ exec git worktree add -q $WORK/wc2 -b wc2
 stdout '^✗ worktree=.*/wc2 unknown occupied=0 unknown=1$'
 stdout '^✗ session=cc1 state=unknown source=claude pid=[0-9]+ at=.* reason=no-loto-record$'
 
+# One in a linked worktree is placed there (loto-m9j5): it leaves other
+# worktrees free and keeps its own.
+exec sh -c 'printf "{\"pid\":%s,\"sessionId\":\"cc1\",\"cwd\":\"%s/wa\"}" "$CC" "$WORK" > "$HOME/.claude/sessions/$CC.json"'
+loto check --worktree wc2
+stdout '^✓ worktree=.*/wc2 free occupied=0 unknown=0$'
+! loto check --worktree wa
+stdout '^✗ session=cc1 state=occupied source=claude'
+exec sh -c 'printf "{\"pid\":%s,\"sessionId\":\"cc1\",\"cwd\":\"%s\"}" "$CC" "$WORK" > "$HOME/.claude/sessions/$CC.json"'
+
 # The same Claude Code session, once loto has a live record of it placing it
 # elsewhere, no longer makes wc2 unknown.
 env CLAUDE_CODE_SESSION_ID=cc1 LOTO_AGENT_ID=$BOB LOTO_PID=$CC
